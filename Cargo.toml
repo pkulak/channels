@@ -5,13 +5,16 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }
 crossterm = { version = "0.29.0", features = ["event-stream"] }
 dirs = "7.0.0"
 futures = "0.3.34"
 ratatui = "0.30.2"
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
 serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "process"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "process", "net", "io-util", "sync"] }
 toml = "1.2.3"
 url = { version = "2.5.9", features = ["serde"] }

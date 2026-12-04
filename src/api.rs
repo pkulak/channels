@@ -2,8 +2,9 @@
 
 use std::fmt;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
+use reqwest::header::{CONTENT_LENGTH, RANGE};
 use serde::{Deserialize, de::DeserializeOwned};
 use url::Url;
 
@@ -76,6 +77,29 @@ impl Client {
     /// The original recording, untranscoded, with byte-range support for seeking.
     pub fn stream_url(&self, file: &FileId) -> Url {
         self.url(&format!("dvr/files/{file}/stream.mpg"))
+    }
+
+    /// The recording's size in bytes, which grows while it records.
+    pub async fn size(&self, file: &FileId) -> Result<u64> {
+        let response = self.http.head(self.stream_url(file)).send().await?;
+        response
+            .error_for_status()?
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|length| length.to_str().ok()?.parse().ok())
+            .context("the DVR didn't give the recording's size")
+    }
+
+    /// The recording from byte `offset` to its end. The DVR ignores the end of a range, and
+    /// while recording it keeps sending as the file grows.
+    pub async fn stream_from(&self, file: &FileId, offset: u64) -> Result<reqwest::Response> {
+        let response = self
+            .http
+            .get(self.stream_url(file))
+            .header(RANGE, format!("bytes={offset}-"))
+            .send()
+            .await?;
+        Ok(response.error_for_status()?)
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {

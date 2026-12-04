@@ -6,7 +6,8 @@ use url::Url;
 pub struct Config {
     /// Base URL of the Channels DVR server, e.g. `http://dvr.local:8089`.
     pub server: Url,
-    /// Command that plays a stream; the stream's URL is appended as the last argument.
+    /// The mpv command, with any options; the client adds the stream and, for recordings
+    /// in progress, options to control mpv.
     #[serde(default = "default_player")]
     pub player: Vec<String>,
 }

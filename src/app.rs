@@ -17,7 +17,8 @@ pub enum Msg {
 pub enum Effect {
     LoadShows,
     LoadEpisodes(ShowId),
-    Play(FileId),
+    /// `recording` is true while the file is still being recorded.
+    Play { file: FileId, recording: bool },
 }
 
 pub struct App {
@@ -97,7 +98,10 @@ impl App {
     fn open(&mut self) -> Option<Effect> {
         if let Some(view) = &self.episodes {
             let episode = view.episodes.get(view.list.selected()?)?;
-            return Some(Effect::Play(episode.id.clone()));
+            return Some(Effect::Play {
+                file: episode.id.clone(),
+                recording: !episode.completed,
+            });
         }
         let show = self.shows.get(self.show_list.selected()?)?.clone();
         let effect = Effect::LoadEpisodes(show.id.clone());

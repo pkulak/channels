@@ -1,10 +1,14 @@
 mod api;
 mod app;
 mod config;
+mod mpv;
 mod player;
+mod proxy;
 mod ui;
 
-use anyhow::{Result, anyhow};
+use std::sync::Arc;
+
+use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyEventKind};
 use futures::StreamExt;
 use ratatui::DefaultTerminal;
@@ -15,13 +19,15 @@ use crate::{
     app::{App, Effect, Msg},
     config::Config,
     player::Player,
+    proxy::Proxy,
 };
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = Config::load()?;
     let client = Client::new(config.server);
-    let player = Player::new(&config.player)?;
+    let proxy = Proxy::start(client.clone()).await?;
+    let player = Arc::new(Player::new(&config.player, client.clone(), proxy)?);
 
     let mut terminal = ratatui::init();
     let result = run(&mut terminal, &client, &player).await;
@@ -29,7 +35,7 @@ async fn main() -> Result<()> {
     result
 }
 
-async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Player) -> Result<()> {
+async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Arc<Player>) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut events = EventStream::new();
     let (mut app, effect) = App::new();
@@ -58,7 +64,7 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Player) -
 }
 
 /// Starts the effect in the background; its result arrives later as a `Msg`.
-fn run_effect(effect: Effect, client: &Client, player: &Player, tx: &UnboundedSender<Msg>) {
+fn run_effect(effect: Effect, client: &Client, player: &Arc<Player>, tx: &UnboundedSender<Msg>) {
     let client = client.clone();
     let tx = tx.clone();
     // sends fail only once the app has quit, when nobody needs the result
@@ -74,20 +80,13 @@ fn run_effect(effect: Effect, client: &Client, player: &Player, tx: &UnboundedSe
                 let _ = tx.send(Msg::EpisodesLoaded(show, episodes));
             });
         }
-        Effect::Play(file) => match player.play(&client.stream_url(&file)) {
-            Ok(mut child) => {
-                tokio::spawn(async move {
-                    let error = match child.wait().await {
-                        Ok(status) if status.success() => return,
-                        Ok(status) => anyhow!("the player exited with {status}"),
-                        Err(e) => e.into(),
-                    };
-                    let _ = tx.send(Msg::Error(error));
-                });
-            }
-            Err(e) => {
-                let _ = tx.send(Msg::Error(e));
-            }
-        },
+        Effect::Play { file, recording } => {
+            let player = player.clone();
+            tokio::spawn(async move {
+                if let Err(e) = player.play(&file, recording).await {
+                    let _ = tx.send(Msg::Error(e));
+                }
+            });
+        }
     }
 }
