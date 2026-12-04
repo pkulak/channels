@@ -104,6 +104,24 @@ impl Client {
         Ok(response.error_for_status()?)
     }
 
+    /// Where playback got to, in seconds from the start of the recording, as last saved by
+    /// any client. 0 once it's been watched.
+    pub async fn playback_time(&self, file: &FileId) -> Result<f64> {
+        #[derive(Deserialize)]
+        struct Episode {
+            playback_time: f64,
+        }
+        let episode: Episode = self.get(&format!("api/v1/episodes/{file}")).await?;
+        Ok(episode.playback_time)
+    }
+
+    /// Saves where playback got to, in seconds from the start of the recording.
+    pub async fn set_playback_time(&self, file: &FileId, seconds: u64) -> Result<()> {
+        let url = self.url(&format!("dvr/files/{file}/playback_time/{seconds}"));
+        self.http.put(url).send().await?.error_for_status()?;
+        Ok(())
+    }
+
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let response = self.http.get(self.url(path)).send().await?;
         Ok(response.error_for_status()?.json().await?)

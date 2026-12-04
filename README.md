@@ -12,6 +12,12 @@ server = "http://dvr.local:8089"
 player = ["mpv", "--force-window=immediate"]
 ```
 
+## Playback
+
+Subtitles start off; broadcasts carry closed captions, which mpv would otherwise show. Press `v` in mpv to show them.
+
+Episodes resume where you left off, in this client or any other. While you watch, the client saves your position to the DVR every couple of seconds, as its web player does.
+
 ## Recordings in progress
 
 The DVR can't tell mpv how long a recording still in progress is, so the client streams it through a small local proxy instead. mpv sees the recording as a finished file of its current size, which it can seek in, followed by a stream that keeps up as the recording grows. Playback moves from one to the other on its own, however far behind live you are.

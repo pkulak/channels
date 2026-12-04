@@ -24,6 +24,7 @@ The server is https://tv.kulak.us. It needs no authentication from Phil's networ
   - `completed`, false while recording
   - `commercials`, a flat list of start/end pairs in seconds
   - `thumbnail_url`, `corrupted`, `path`
+- `GET /api/v1/episodes/{id}`: one episode, with the same fields, by file ID.
 - `GET /api/v1/movies`, `GET /api/v1/all`: other listings. `/all` includes files imported into the library, and some of those have `completed: false` even though they've finished.
 
 ### Files

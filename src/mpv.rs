@@ -26,6 +26,12 @@ pub enum Event {
     ClientMessage { args: Vec<String> },
     /// Playback started, or resumed after a seek or a file loading.
     PlaybackRestart,
+    /// A property given to `observe_property` changed. `data` is null while it's unavailable.
+    PropertyChange {
+        name: String,
+        #[serde(default)]
+        data: Value,
+    },
     #[serde(other)]
     Other,
 }

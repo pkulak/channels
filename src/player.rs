@@ -5,8 +5,14 @@
 //! can seek, then a stream that follows it from there as it grows. mpv can't seek in that
 //! stream, so the seek keys come here, and a seek beyond the pinned part reloads it at the
 //! recording's new size.
+//!
+//! Either way, subtitles start off, and playback resumes from the position saved on the DVR
+//! and saves it back as it plays.
 
-use std::process::{ExitStatus, Stdio};
+use std::{
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow};
 use serde_json::json;
@@ -24,6 +30,8 @@ const SEEK_KEYS: [(&str, i32); 4] = [("RIGHT", 5), ("LEFT", -5), ("UP", 60), ("D
 /// A seek closer than this to the end of the pinned recording reloads it, to reach what has
 /// been recorded since.
 const PINNED_END_MARGIN: f64 = 5.0;
+/// How often to save the position to the DVR. The web player saves every 2 s.
+const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 
 pub struct Player {
     program: String,
@@ -45,52 +53,102 @@ impl Player {
         })
     }
 
-    /// Plays a file until mpv exits.
+    /// Plays a file until mpv exits, from where it was left and saving the position to the
+    /// DVR as it goes.
     pub async fn play(&self, file: &FileId, recording: bool) -> Result<()> {
-        if recording {
-            self.play_recording(file).await
-        } else {
-            let url = self.client.stream_url(file);
-            let mut child = self.spawn(self.command().arg(url.as_str()))?;
-            check(child.wait().await?)
-        }
-    }
-
-    async fn play_recording(&self, file: &FileId) -> Result<()> {
-        let size = self.client.size(file).await?;
+        let resume = self
+            .client
+            .playback_time(file)
+            .await
+            .context("couldn't get the position to resume from")?;
         let socket_dir = tempfile::tempdir()?;
         let socket = socket_dir.path().join("mpv.sock");
-        let mut child = self.spawn(
-            self.command()
-                .arg(format!("--input-ipc-server={}", socket.display()))
+        let mut command = self.command();
+        command
+            .arg(format!("--input-ipc-server={}", socket.display()))
+            // recordings carry closed captions, which mpv would show
+            .arg("--sid=no");
+        if recording {
+            let size = self.client.size(file).await?;
+            command
                 // keep the file's own timestamps, so positions agree across reloads
                 .arg("--rebase-start-time=no")
                 .arg(self.proxy.pinned_url(file, size).as_str())
                 .arg(self.proxy.follow_url(file, size).as_str())
                 // it streams through the proxy, which stops when we do
-                .kill_on_drop(true),
-        )?;
+                .kill_on_drop(true);
+        } else {
+            if resume > 0.0 {
+                command.arg(format!("--start={resume}"));
+            }
+            command.arg(self.client.stream_url(file).as_str());
+        }
+        let mut child = self.spawn(&mut command)?;
 
         let (mut mpv, mut events) = tokio::select! {
             status = child.wait() => return check(status?),
             connected = Mpv::connect(&socket) => connected?,
         };
-        for (key, seconds) in SEEK_KEYS {
-            let command = format!("script-message {SEEK_MESSAGE} {seconds}");
-            mpv.command(json!(["keybind", key, command])).await?;
+        if recording {
+            for (key, seconds) in SEEK_KEYS {
+                let command = format!("script-message {SEEK_MESSAGE} {seconds}");
+                mpv.command(json!(["keybind", key, command])).await?;
+            }
         }
+        mpv.command(json!(["observe_property", 1, "time-pos"]))
+            .await?;
 
+        // Where the recording starts on mpv's clock, which is rebased to 0 unless it's
+        // recording. Unknown until the recording starts playing.
+        let mut start = (!recording).then_some(0.0);
+        // A recording resumes once it plays, when `start` is known.
+        let mut resume = (recording && resume > 0.0).then_some(resume);
+        // Seconds from the start of the recording, and what we last saved.
+        let mut position = None;
+        let mut saved = None;
         // Where the last seek went, until it plays: `time-pos` lags until then.
         let mut seeking = None;
-        // messages stop when mpv exits
-        while let Some(event) = events.recv().await {
+        let mut save_timer = tokio::time::interval(SAVE_INTERVAL);
+        loop {
+            let event = tokio::select! {
+                // events stop when mpv exits
+                event = events.recv() => match event {
+                    Some(event) => event,
+                    None => break,
+                },
+                _ = save_timer.tick() => {
+                    if let Err(e) = self.save(file, position, &mut saved).await {
+                        let _ = mpv
+                            .command(json!(["show-text", format!("Saving the position failed: {e:#}")]))
+                            .await;
+                    }
+                    continue;
+                }
+            };
             let seconds = match event {
                 Event::ClientMessage { args } => seek_seconds(&args),
                 Event::PlaybackRestart => {
                     seeking = None;
+                    if start.is_none() {
+                        start = mpv.get("demuxer-start-time").await.ok();
+                    }
+                    // seek from the start of the recording
+                    match (resume.take(), start) {
+                        (Some(resume), Some(start)) => {
+                            seeking = Some(start);
+                            Some(resume)
+                        }
+                        _ => None,
+                    }
+                }
+                // while seeking, `time-pos` is still the old position
+                Event::PropertyChange { name, data } if name == "time-pos" && seeking.is_none() => {
+                    if let (Some(time), Some(start)) = (data.as_f64(), start) {
+                        position = Some(time - start);
+                    }
                     None
                 }
-                Event::Other => None,
+                Event::PropertyChange { .. } | Event::Other => None,
             };
             let Some(seconds) = seconds else { continue };
             match self.seek(&mut mpv, file, seconds, seeking).await {
@@ -102,7 +160,28 @@ impl Player {
                 }
             }
         }
-        check(child.wait().await?)
+        let status = child.wait().await?;
+        self.save(file, position, &mut saved)
+            .await
+            .context("couldn't save the position")?;
+        check(status)
+    }
+
+    /// Saves `position` to the DVR in whole seconds, unless that's what it last saved. Like
+    /// the web player, it never saves 0.
+    async fn save(
+        &self,
+        file: &FileId,
+        position: Option<f64>,
+        saved: &mut Option<u64>,
+    ) -> Result<()> {
+        let seconds = position.unwrap_or(0.0).max(0.0) as u64;
+        if seconds == 0 || *saved == Some(seconds) {
+            return Ok(());
+        }
+        self.client.set_playback_time(file, seconds).await?;
+        *saved = Some(seconds);
+        Ok(())
     }
 
     /// Seeks by `seconds` from the current position, or from `seeking` if an earlier seek
