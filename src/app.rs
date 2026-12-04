@@ -52,7 +52,8 @@ impl App {
     pub fn update(&mut self, msg: Msg) -> Option<Effect> {
         match msg {
             Msg::Key(key) => self.on_key(key),
-            Msg::ShowsLoaded(Ok(shows)) => {
+            Msg::ShowsLoaded(Ok(mut shows)) => {
+                shows.sort_by_key(|s| std::cmp::Reverse(s.last_recorded_at));
                 self.show_list.select((!shows.is_empty()).then_some(0));
                 self.shows = shows;
                 self.status = None;

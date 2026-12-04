@@ -34,6 +34,8 @@ pub struct Show {
     pub id: ShowId,
     pub name: String,
     pub episode_count: u32,
+    #[serde(default, with = "chrono::serde::ts_milliseconds_option")]
+    pub last_recorded_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
