@@ -1,0 +1,91 @@
+//! Client for the Channels DVR HTTP API.
+
+use std::fmt;
+
+use anyhow::Result;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, de::DeserializeOwned};
+use url::Url;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct ShowId(String);
+
+/// A recorded file, such as one episode.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct FileId(String);
+
+impl fmt::Display for ShowId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for FileId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Show {
+    pub id: ShowId,
+    pub name: String,
+    pub episode_count: u32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Episode {
+    pub id: FileId,
+    pub season_number: Option<u32>,
+    pub episode_number: Option<u32>,
+    pub episode_title: Option<String>,
+    /// Set instead of `episode_title` for sports, e.g. "Utah Jazz at Portland Trail Blazers".
+    pub event_title: Option<String>,
+    #[serde(with = "chrono::serde::ts_milliseconds")]
+    pub created_at: DateTime<Utc>,
+    pub watched: bool,
+    /// False while the recording is still in progress.
+    pub completed: bool,
+}
+
+#[derive(Clone)]
+pub struct Client {
+    http: reqwest::Client,
+    server: Url,
+}
+
+impl Client {
+    pub fn new(server: Url) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            server,
+        }
+    }
+
+    pub async fn shows(&self) -> Result<Vec<Show>> {
+        self.get("api/v1/shows").await
+    }
+
+    /// Newest first.
+    pub async fn episodes(&self, show: &ShowId) -> Result<Vec<Episode>> {
+        self.get(&format!("api/v1/shows/{show}/episodes")).await
+    }
+
+    /// The original recording, untranscoded, with byte-range support for seeking.
+    pub fn stream_url(&self, file: &FileId) -> Url {
+        self.url(&format!("dvr/files/{file}/stream.mpg"))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let response = self.http.get(self.url(path)).send().await?;
+        Ok(response.error_for_status()?.json().await?)
+    }
+
+    fn url(&self, path: &str) -> Url {
+        self.server
+            .join(path)
+            .expect("API paths are valid relative URLs")
+    }
+}
