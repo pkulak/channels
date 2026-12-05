@@ -7,7 +7,7 @@ A Rust TUI (Ratatui) client for a self-hosted Channels DVR. It browses recording
 - Build and test through the flake: `nix develop -c cargo clippy --all-targets -- -D warnings`, `nix develop -c cargo test`, `nix build`.
 - The repo uses jj, colocated with Git. Flakes only see files jj has tracked, so run `jj st` before `nix build` after adding a file.
 - Use the latest crates and toolchain. Don't copy patterns from Phil's older projects because they're his.
-- `App::update` (src/app.rs) does no I/O. It returns an `Effect`, which `main` runs as a task that sends a `Msg` back. Keep new features in that shape.
+- `App::update` (src/app.rs) does no I/O, and doesn't read the clock: `main` sends `Msg::Tick`. It returns an `Effect`, which `main` runs as a task that sends a `Msg` back. Keep new features in that shape.
 
 ## The DVR's API
 
@@ -44,7 +44,12 @@ The server is https://tv.kulak.us. It needs no authentication from Phil's networ
 
 ### Live TV
 
-- `/devices/ANY/channels/{n}/hls` and `/devices/ANY/channels.m3u?format=ts&codec=copy`.
+- `GET /devices`: the tuners. There's one HDHomeRun HDFX-2US, with **2 tuners**, receiving 87 over-the-air channels in MPEG-2 and AC-3, like the recordings.
+- `GET /devices/ANY/guide?time={unix secs}&duration={secs}`: a list of `{Channel, Airings}`, one per channel.
+  - `Channel` has `Number` (e.g. `2.1`), `Name` (e.g. `ABC`) and `Hidden`.
+  - `Airings` include any already on at `time`. Each has `Time` (Unix seconds), `Duration` (seconds), `Title`, `EventTitle` for sports and `Summary`.
+- `/devices/ANY/channels/{n}/stream.mpg?format=ts&codec=copy`: the channel live, as the server's own `channels.m3u` links it. It's a stream mpv can't seek, but mpv still pauses and rewinds within its own cache.
+- `/devices/ANY/channels/{n}/hls`: avoid it, as with recordings.
 - Each live stream occupies a tuner, so don't test with them.
 
 ## Why recordings in progress don't use HLS

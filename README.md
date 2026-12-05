@@ -1,6 +1,6 @@
 # channels
 
-A terminal client for [Channels DVR](https://getchannels.com). Browse your recorded shows and play an episode in [mpv](https://mpv.io), streaming the original recording without transcoding.
+A terminal client for [Channels DVR](https://getchannels.com). Browse your recorded shows and play an episode in [mpv](https://mpv.io), streaming the original recording without transcoding, or see what's on and watch it live.
 
 ## Configuration
 
@@ -26,12 +26,21 @@ mpv can't seek in that following stream, so the client takes over mpv's seek key
 
 mpv shows the broadcast's own timestamps for these recordings, so its clock doesn't start at 0:00.
 
+## Live TV
+
+The Live tab, where the client starts, lists what's on every channel now. `←` and `→` move through the guide in half hours, so you can see what's on later; only what's on now can play.
+
+A live channel plays untranscoded, like a recording, and takes one of the DVR's tuners while you watch. mpv keeps what it has played, so you can pause and rewind a few minutes.
+
 ## Keys
 
 | Key | Action |
 | --- | --- |
+| `Tab` | Switch between Live and Recordings |
 | `↑` `↓` / `j` `k` | Move |
 | `g` / `G` | First / last |
 | `Enter` / `l` | Open show, play episode |
 | `Esc` / `h` | Back to shows |
+| `←` `→` / `h` `l` | Live: earlier, later |
+| `Enter` | Live: watch the channel |
 | `q` | Quit |

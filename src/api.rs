@@ -3,7 +3,7 @@
 use std::fmt;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::header::{CONTENT_LENGTH, RANGE};
 use serde::{Deserialize, de::DeserializeOwned};
 use url::Url;
@@ -53,6 +53,55 @@ pub struct Episode {
     pub completed: bool,
 }
 
+/// One channel's airings in the guide.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct GuideChannel {
+    pub channel: Channel,
+    pub airings: Vec<Airing>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Channel {
+    /// The guide number, e.g. "2.1".
+    pub number: String,
+    /// The network, e.g. "ABC".
+    pub name: String,
+    /// Hidden in the DVR's settings.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Airing {
+    #[serde(with = "chrono::serde::ts_seconds")]
+    pub time: DateTime<Utc>,
+    /// In seconds.
+    pub duration: i64,
+    pub title: String,
+    /// Set for sports, e.g. "Big 12 Championship: Texas Tech vs. Utah".
+    pub event_title: Option<String>,
+}
+
+impl GuideChannel {
+    /// What's on at `time`, if the guide knows.
+    pub fn airing_at(&self, time: DateTime<Utc>) -> Option<&Airing> {
+        self.airings.iter().find(|a| a.is_on_at(time))
+    }
+}
+
+impl Airing {
+    pub fn end(&self) -> DateTime<Utc> {
+        self.time + TimeDelta::seconds(self.duration)
+    }
+
+    pub fn is_on_at(&self, time: DateTime<Utc>) -> bool {
+        self.time <= time && time < self.end()
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -74,6 +123,27 @@ impl Client {
     /// Newest first.
     pub async fn episodes(&self, show: &ShowId) -> Result<Vec<Episode>> {
         self.get(&format!("api/v1/shows/{show}/episodes")).await
+    }
+
+    /// The airings on every channel between `start` and `start + duration`, including any
+    /// already on at `start`.
+    pub async fn guide(
+        &self,
+        start: DateTime<Utc>,
+        duration: TimeDelta,
+    ) -> Result<Vec<GuideChannel>> {
+        let (start, duration) = (start.timestamp(), duration.num_seconds());
+        self.get(&format!(
+            "devices/ANY/guide?time={start}&duration={duration}"
+        ))
+        .await
+    }
+
+    /// A channel live, untranscoded. Each stream takes one of the DVR's tuners.
+    pub fn live_url(&self, channel: &str) -> Url {
+        self.url(&format!(
+            "devices/ANY/channels/{channel}/stream.mpg?format=ts&codec=copy"
+        ))
     }
 
     /// The original recording, untranscoded, with byte-range support for seeking.

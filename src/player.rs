@@ -1,4 +1,4 @@
-//! Plays recordings in mpv.
+//! Plays recordings, and channels live, in mpv.
 //!
 //! A finished recording plays straight from the DVR. One still recording plays through the
 //! local [`Proxy`]: mpv's playlist holds the recording pinned at its current size, so it
@@ -165,6 +165,22 @@ impl Player {
             .await
             .context("couldn't save the position")?;
         check(status)
+    }
+
+    /// Plays a channel live until mpv exits. mpv keeps what it has played, so it can pause
+    /// and rewind a few minutes without the DVR.
+    pub async fn play_live(&self, channel: &str) -> Result<()> {
+        let mut command = self.command();
+        command
+            .arg("--sid=no")
+            // MPEG-2 at 1080i runs to about 2 MB/s, so 1 GiB each way is several minutes
+            .arg("--cache=yes")
+            .arg("--demuxer-seekable-cache=yes")
+            .arg("--demuxer-max-bytes=1GiB")
+            .arg("--demuxer-max-back-bytes=1GiB")
+            .arg(self.client.live_url(channel).as_str());
+        let status = self.spawn(&mut command)?.wait().await?;
+        check(status).with_context(|| format!("couldn't play {channel}; are both tuners busy?"))
     }
 
     /// Saves `position` to the DVR in whole seconds, unless that's what it last saved. Like

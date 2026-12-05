@@ -6,9 +6,10 @@ mod player;
 mod proxy;
 mod ui;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
+use chrono::Utc;
 use crossterm::event::{Event, EventStream, KeyEventKind};
 use futures::StreamExt;
 use ratatui::DefaultTerminal;
@@ -38,8 +39,13 @@ async fn main() -> Result<()> {
 async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Arc<Player>) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut events = EventStream::new();
-    let (mut app, effect) = App::new();
-    let mut effect = Some(effect);
+    let (mut app, effects) = App::new(Utc::now());
+    // keeps "now" current in the Live tab
+    let mut clock = tokio::time::interval(Duration::from_secs(15));
+    for effect in effects {
+        run_effect(effect, client, player, &tx);
+    }
+    let mut effect = None;
 
     loop {
         if let Some(effect) = effect.take() {
@@ -54,6 +60,7 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Arc<Playe
                 _ => continue,
             },
             Some(msg) = rx.recv() => msg,
+            _ = clock.tick() => Msg::Tick(Utc::now()),
             else => return Ok(()),
         };
         effect = app.update(msg);
@@ -78,6 +85,26 @@ fn run_effect(effect: Effect, client: &Client, player: &Arc<Player>, tx: &Unboun
             tokio::spawn(async move {
                 let episodes = client.episodes(&show).await;
                 let _ = tx.send(Msg::EpisodesLoaded(show, episodes));
+            });
+        }
+        Effect::LoadGuide { start, duration } => {
+            tokio::spawn(async move {
+                let guide = client.guide(start, duration).await;
+                let _ = tx.send(Msg::GuideLoaded(start, guide));
+            });
+        }
+        Effect::ClearNotice { id, after } => {
+            tokio::spawn(async move {
+                tokio::time::sleep(after).await;
+                let _ = tx.send(Msg::ClearNotice(id));
+            });
+        }
+        Effect::PlayLive(channel) => {
+            let player = player.clone();
+            tokio::spawn(async move {
+                if let Err(e) = player.play_live(&channel).await {
+                    let _ = tx.send(Msg::Error(e));
+                }
             });
         }
         Effect::Play { file, recording } => {

@@ -1,23 +1,114 @@
-use chrono::Local;
+use chrono::{DateTime, Local, Utc};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
     style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, List, Paragraph},
+    widgets::{Block, List, ListState, Paragraph, Tabs},
 };
 
-use crate::{api::Episode, app::App};
+use crate::{
+    api::{Episode, GuideChannel},
+    app::{App, LiveView, Tab},
+};
 
-const HELP: &str = "↑↓ move · enter open · esc back · q quit";
+const RECORDINGS_HELP: &str = "↑↓ move · enter open · esc back · tab live · q quit";
+const LIVE_HELP: &str = "↑↓ move · ←→ time · enter watch · tab recordings · q quit";
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    let [main, status] =
-        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+    let [tabs, main, status] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Fill(1),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
 
-    let (title, items, state): (&str, Vec<Line>, _) = match &mut app.episodes {
+    let selected = match app.tab {
+        Tab::Live => 0,
+        Tab::Recordings => 1,
+    };
+    frame.render_widget(
+        Tabs::new(["Live", "Recordings"])
+            .select(selected)
+            .highlight_style(Style::new().bold().reversed()),
+        tabs,
+    );
+
+    let (title, items, state): (String, Vec<Line>, _) = match app.tab {
+        Tab::Live => (
+            live_title(&app.live, app.now),
+            live_lines(&app.live.channels, app.live.time(app.now)),
+            &mut app.live.list,
+        ),
+        Tab::Recordings => recordings(app),
+    };
+    let list = List::new(items)
+        .block(Block::bordered().title(title))
+        .highlight_style(Style::new().reversed())
+        .highlight_symbol("▶ ");
+    frame.render_stateful_widget(list, main, state);
+
+    let help = match app.tab {
+        Tab::Recordings => RECORDINGS_HELP,
+        Tab::Live => LIVE_HELP,
+    };
+    let line = match &app.notice {
+        Some(notice) if notice.error => {
+            Paragraph::new(format!(" {}", notice.text)).style(Style::new().white().on_red().bold())
+        }
+        Some(notice) => Paragraph::new(notice.text.as_str()).bold(),
+        None => Paragraph::new(app.status.as_deref().unwrap_or(help)).dim(),
+    };
+    frame.render_widget(line, status);
+}
+
+fn live_title(live: &LiveView, now: DateTime<Utc>) -> String {
+    let time = live.time(now).with_timezone(&Local);
+    match live.steps {
+        0 => format!("On now · {}", time.format("%-I:%M %p")),
+        _ => format!("On at {}", time.format("%a %-I:%M %p")),
+    }
+}
+
+fn live_lines(channels: &[GuideChannel], time: DateTime<Utc>) -> Vec<Line<'_>> {
+    let number_width = channels
+        .iter()
+        .map(|c| c.channel.number.len())
+        .max()
+        .unwrap_or(0);
+    let name_width = channels
+        .iter()
+        .map(|c| c.channel.name.len())
+        .max()
+        .unwrap_or(0);
+    channels
+        .iter()
+        .map(|c| {
+            let mut spans = vec![
+                format!("{:>number_width$}  ", c.channel.number).into(),
+                format!("{:<name_width$}  ", c.channel.name).dim(),
+            ];
+            match c.airing_at(time) {
+                Some(airing) => {
+                    let start = airing.time.with_timezone(&Local).format("%-I:%M");
+                    let end = airing.end().with_timezone(&Local).format("%-I:%M");
+                    spans.push(format!("{start:>5}–{end:<5}  ").dim());
+                    spans.push(airing.title.as_str().into());
+                    if let Some(event) = &airing.event_title {
+                        spans.push(format!(": {event}").into());
+                    }
+                }
+                None => spans.push("no guide data".dim()),
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn recordings(app: &mut App) -> (String, Vec<Line<'_>>, &mut ListState) {
+    match &mut app.episodes {
         None => (
-            "Shows",
+            "Shows".into(),
             app.shows
                 .iter()
                 .map(|s| {
@@ -30,21 +121,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             &mut app.show_list,
         ),
         Some(view) => (
-            view.show.name.as_str(),
+            view.show.name.clone(),
             view.episodes.iter().map(episode_line).collect(),
             &mut view.list,
         ),
-    };
-    let list = List::new(items)
-        .block(Block::bordered().title(title))
-        .highlight_style(Style::new().reversed())
-        .highlight_symbol("▶ ");
-    frame.render_stateful_widget(list, main, state);
-
-    frame.render_widget(
-        Paragraph::new(app.status.as_deref().unwrap_or(HELP)).dim(),
-        status,
-    );
+    }
 }
 
 fn episode_line(episode: &Episode) -> Line<'_> {
