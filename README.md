@@ -2,6 +2,8 @@
 
 A terminal client for [Channels DVR](https://getchannels.com) that plays live TV and recordings in [mpv](https://mpv.io).
 
+![The Live tab, listing what's on each channel now](docs/screenshot.png)
+
 Browse the live guide or your library of shows, movies and videos, including recordings still in progress. Playback resumes where you left off and syncs back to the DVR.
 
 ## Configuration
