@@ -87,6 +87,22 @@ fn run_effect(effect: Effect, client: &Client, player: &Arc<Player>, tx: &Unboun
                 let _ = tx.send(Msg::EpisodesLoaded(show, episodes));
             });
         }
+        Effect::LoadMovies => {
+            tokio::spawn(async move {
+                let _ = tx.send(Msg::MoviesLoaded(client.movies().await));
+            });
+        }
+        Effect::LoadVideoGroups => {
+            tokio::spawn(async move {
+                let _ = tx.send(Msg::VideoGroupsLoaded(client.video_groups().await));
+            });
+        }
+        Effect::LoadVideos(group) => {
+            tokio::spawn(async move {
+                let videos = client.videos(&group).await;
+                let _ = tx.send(Msg::VideosLoaded(group, videos));
+            });
+        }
         Effect::LoadGuide { start, duration } => {
             tokio::spawn(async move {
                 let guide = client.guide(start, duration).await;

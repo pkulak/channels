@@ -25,7 +25,11 @@ The server is https://tv.kulak.us. It needs no authentication from Phil's networ
   - `commercials`, a flat list of start/end pairs in seconds
   - `thumbnail_url`, `corrupted`, `path`
 - `GET /api/v1/episodes/{id}`: one episode, with the same fields, by file ID.
-- `GET /api/v1/movies`, `GET /api/v1/all`: other listings. `/all` includes files imported into the library, and some of those have `completed: false` even though they've finished.
+- `GET /api/v1/movies`: a flat list with `title` in place of `episode_title`. Phil's are all imported `.mkv` and `.mp4` files.
+- `GET /api/v1/video_groups`: groups with `id` (a string like `videos-<hash>`), `name` and `video_count`. A group is the folder its videos are in. Groups don't nest, and higher folders don't appear.
+- `GET /api/v1/video_groups/{id}/videos`: newest import first, with `video_title` (the file's name), `video_group_id` and the episode fields. Imported videos say `completed: false` even though they've finished.
+- `GET /api/v1/all`: every file, including shows, movies and videos.
+- `stream.mpg` serves movies and videos as their original files (`.mkv`, `.mp4`, `.webm` and so on), with byte ranges, and `/api/v1/episodes/{id}` works for their file IDs too.
 
 ### Files
 

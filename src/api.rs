@@ -12,12 +12,22 @@ use url::Url;
 #[serde(transparent)]
 pub struct ShowId(String);
 
-/// A recorded file, such as one episode.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct VideoGroupId(String);
+
+/// A file in the library, such as one episode, movie or video.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct FileId(String);
 
 impl fmt::Display for ShowId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Display for VideoGroupId {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -51,6 +61,32 @@ pub struct Episode {
     pub watched: bool,
     /// False while the recording is still in progress.
     pub completed: bool,
+}
+
+/// Imported movies are all finished, so `completed` doesn't matter.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Movie {
+    pub id: FileId,
+    pub title: String,
+    pub watched: bool,
+}
+
+/// The videos in one folder of the library. Groups don't nest: each is the folder its
+/// videos are in, whatever folders that's in.
+#[derive(Clone, Debug, Deserialize)]
+pub struct VideoGroup {
+    pub id: VideoGroupId,
+    pub name: String,
+    pub video_count: u32,
+}
+
+/// Imported videos are all finished, though the DVR says `completed: false`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Video {
+    pub id: FileId,
+    /// The file's name. `title` is the group's.
+    pub video_title: String,
+    pub watched: bool,
 }
 
 /// One channel's airings in the guide.
@@ -123,6 +159,19 @@ impl Client {
     /// Newest first.
     pub async fn episodes(&self, show: &ShowId) -> Result<Vec<Episode>> {
         self.get(&format!("api/v1/shows/{show}/episodes")).await
+    }
+
+    pub async fn movies(&self) -> Result<Vec<Movie>> {
+        self.get("api/v1/movies").await
+    }
+
+    pub async fn video_groups(&self) -> Result<Vec<VideoGroup>> {
+        self.get("api/v1/video_groups").await
+    }
+
+    pub async fn videos(&self, group: &VideoGroupId) -> Result<Vec<Video>> {
+        self.get(&format!("api/v1/video_groups/{group}/videos"))
+            .await
     }
 
     /// The airings on every channel between `start` and `start + duration`, including any

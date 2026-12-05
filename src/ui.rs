@@ -9,11 +9,12 @@ use ratatui::{
 
 use crate::{
     api::{Episode, GuideChannel},
-    app::{App, LiveView, Tab},
+    app::{App, Listing, LiveView, Tab},
 };
 
-const RECORDINGS_HELP: &str = "↑↓ move · enter open · esc back · tab live · q quit";
-const LIVE_HELP: &str = "↑↓ move · ←→ time · enter watch · tab recordings · q quit";
+const LIBRARY_HELP: &str = "↑↓ move · enter open · esc back · tab next · q quit";
+const MOVIES_HELP: &str = "↑↓ move · enter play · tab next · q quit";
+const LIVE_HELP: &str = "↑↓ move · ←→ time · enter watch · tab next · q quit";
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [tabs, main, status] = Layout::vertical([
@@ -23,13 +24,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(frame.area());
 
-    let selected = match app.tab {
-        Tab::Live => 0,
-        Tab::Recordings => 1,
-    };
     frame.render_widget(
-        Tabs::new(["Live", "Recordings"])
-            .select(selected)
+        Tabs::new(Tab::ALL.map(Tab::title))
+            .select(app.tab.index())
             .highlight_style(Style::new().bold().reversed()),
         tabs,
     );
@@ -40,7 +37,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             live_lines(&app.live.channels, app.live.time(app.now)),
             &mut app.live.list,
         ),
-        Tab::Recordings => recordings(app),
+        Tab::Shows => shows(app),
+        Tab::Movies => (
+            "Movies".into(),
+            app.movies
+                .items
+                .iter()
+                .map(|m| watched(Line::from(m.title.as_str()), m.watched))
+                .collect(),
+            &mut app.movies.list,
+        ),
+        Tab::Videos => videos(app),
     };
     let list = List::new(items)
         .block(Block::bordered().title(title))
@@ -49,7 +56,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_stateful_widget(list, main, state);
 
     let help = match app.tab {
-        Tab::Recordings => RECORDINGS_HELP,
+        Tab::Shows | Tab::Videos => LIBRARY_HELP,
+        Tab::Movies => MOVIES_HELP,
         Tab::Live => LIVE_HELP,
     };
     let line = match &app.notice {
@@ -105,27 +113,60 @@ fn live_lines(channels: &[GuideChannel], time: DateTime<Utc>) -> Vec<Line<'_>> {
         .collect()
 }
 
-fn recordings(app: &mut App) -> (String, Vec<Line<'_>>, &mut ListState) {
+fn shows(app: &mut App) -> (String, Vec<Line<'_>>, &mut ListState) {
     match &mut app.episodes {
-        None => (
-            "Shows".into(),
-            app.shows
-                .iter()
-                .map(|s| {
-                    Line::from(vec![
-                        s.name.as_str().into(),
-                        format!("  {}", s.episode_count).dim(),
-                    ])
-                })
-                .collect(),
-            &mut app.show_list,
+        None => folders(
+            "Shows",
+            &mut app.shows,
+            |s| s.name.as_str(),
+            |s| s.episode_count,
         ),
         Some(view) => (
-            view.show.name.clone(),
-            view.episodes.iter().map(episode_line).collect(),
-            &mut view.list,
+            view.folder.name.clone(),
+            view.items.items.iter().map(episode_line).collect(),
+            &mut view.items.list,
         ),
     }
+}
+
+fn videos(app: &mut App) -> (String, Vec<Line<'_>>, &mut ListState) {
+    match &mut app.videos {
+        None => folders(
+            "Videos",
+            &mut app.video_groups,
+            |g| g.name.as_str(),
+            |g| g.video_count,
+        ),
+        Some(view) => (
+            view.folder.name.clone(),
+            view.items
+                .items
+                .iter()
+                .map(|v| watched(Line::from(v.video_title.as_str()), v.watched))
+                .collect(),
+            &mut view.items.list,
+        ),
+    }
+}
+
+/// Shows or video groups, each with how many files it has.
+fn folders<'a, T>(
+    title: &str,
+    listing: &'a mut Listing<T>,
+    name: impl Fn(&T) -> &str,
+    count: impl Fn(&T) -> u32,
+) -> (String, Vec<Line<'a>>, &'a mut ListState) {
+    let lines = listing
+        .items
+        .iter()
+        .map(|f| Line::from(vec![name(f).into(), format!("  {}", count(f)).dim()]))
+        .collect();
+    (title.into(), lines, &mut listing.list)
+}
+
+/// Dims what's been watched.
+fn watched(line: Line<'_>, watched: bool) -> Line<'_> {
+    if watched { line.dim() } else { line }
 }
 
 fn episode_line(episode: &Episode) -> Line<'_> {
@@ -144,6 +185,5 @@ fn episode_line(episode: &Episode) -> Line<'_> {
     if !episode.completed {
         spans.push("  ● recording".red());
     }
-    let line = Line::from(spans);
-    if episode.watched { line.dim() } else { line }
+    watched(Line::from(spans), episode.watched)
 }

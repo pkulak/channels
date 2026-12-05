@@ -8,7 +8,9 @@ use chrono::{DateTime, DurationRound, Local, TimeDelta, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
-use crate::api::{Episode, FileId, GuideChannel, Show, ShowId};
+use crate::api::{
+    Episode, FileId, GuideChannel, Movie, Show, ShowId, Video, VideoGroup, VideoGroupId,
+};
 
 /// How far each step through the guide moves.
 const STEP: TimeDelta = TimeDelta::minutes(30);
@@ -23,6 +25,9 @@ pub enum Msg {
     Tick(DateTime<Utc>),
     ShowsLoaded(Result<Vec<Show>, Error>),
     EpisodesLoaded(ShowId, Result<Vec<Episode>, Error>),
+    MoviesLoaded(Result<Vec<Movie>, Error>),
+    VideoGroupsLoaded(Result<Vec<VideoGroup>, Error>),
+    VideosLoaded(VideoGroupId, Result<Vec<Video>, Error>),
     /// The guide from the given start.
     GuideLoaded(DateTime<Utc>, Result<Vec<GuideChannel>, Error>),
     Error(Error),
@@ -33,6 +38,9 @@ pub enum Msg {
 pub enum Effect {
     LoadShows,
     LoadEpisodes(ShowId),
+    LoadMovies,
+    LoadVideoGroups,
+    LoadVideos(VideoGroupId),
     LoadGuide {
         start: DateTime<Utc>,
         duration: TimeDelta,
@@ -54,16 +62,42 @@ pub enum Effect {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Live,
-    Recordings,
+    Shows,
+    Movies,
+    Videos,
+}
+
+impl Tab {
+    /// In the order the tab bar shows them.
+    pub const ALL: [Tab; 4] = [Tab::Live, Tab::Shows, Tab::Movies, Tab::Videos];
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|&t| t == self)
+            .expect("ALL has every tab")
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tab::Live => "Live",
+            Tab::Shows => "Shows",
+            Tab::Movies => "Movies",
+            Tab::Videos => "Videos",
+        }
+    }
 }
 
 pub struct App {
     pub tab: Tab,
     pub now: DateTime<Utc>,
-    pub shows: Vec<Show>,
-    pub show_list: ListState,
+    pub shows: Listing<Show>,
     /// Set while a show is open.
-    pub episodes: Option<EpisodesView>,
+    pub episodes: Option<Opened<Show, Episode>>,
+    pub movies: Listing<Movie>,
+    pub video_groups: Listing<VideoGroup>,
+    /// Set while a video group is open.
+    pub videos: Option<Opened<VideoGroup, Video>>,
     pub live: LiveView,
     /// Shown at the bottom of the screen in place of the key help.
     pub status: Option<String>,
@@ -79,10 +113,36 @@ pub struct Notice {
     id: u64,
 }
 
-pub struct EpisodesView {
-    pub show: Show,
-    pub episodes: Vec<Episode>,
+pub struct Listing<T> {
+    pub items: Vec<T>,
     pub list: ListState,
+}
+
+impl<T> Default for Listing<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            list: ListState::default(),
+        }
+    }
+}
+
+impl<T> Listing<T> {
+    /// Replaces the items, selecting the first.
+    fn set(&mut self, items: Vec<T>) {
+        self.list.select((!items.is_empty()).then_some(0));
+        self.items = items;
+    }
+
+    fn selected(&self) -> Option<&T> {
+        self.items.get(self.list.selected()?)
+    }
+}
+
+/// A show or video group, open to its own list.
+pub struct Opened<F, T> {
+    pub folder: F,
+    pub items: Listing<T>,
 }
 
 /// What's on each channel at a time the user picks: now, or a half hour after it.
@@ -118,9 +178,11 @@ impl App {
         let mut app = Self {
             tab: Tab::Live,
             now,
-            shows: Vec::new(),
-            show_list: ListState::default(),
+            shows: Listing::default(),
             episodes: None,
+            movies: Listing::default(),
+            video_groups: Listing::default(),
+            videos: None,
             live: LiveView {
                 channels: Vec::new(),
                 list: ListState::default(),
@@ -136,10 +198,15 @@ impl App {
         let guide = app.load_guide();
         (
             app,
-            [Some(Effect::LoadShows), guide]
-                .into_iter()
-                .flatten()
-                .collect(),
+            [
+                Some(Effect::LoadShows),
+                Some(Effect::LoadMovies),
+                Some(Effect::LoadVideoGroups),
+                guide,
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         )
     }
 
@@ -152,25 +219,44 @@ impl App {
             }
             Msg::ShowsLoaded(Ok(mut shows)) => {
                 shows.sort_by_key(|s| std::cmp::Reverse(s.last_recorded_at));
-                self.show_list.select((!shows.is_empty()).then_some(0));
-                self.shows = shows;
-                if self.tab == Tab::Recordings {
-                    self.status = None;
-                }
-                None
+                self.shows.set(shows);
+                self.loaded(Tab::Shows)
             }
             Msg::ShowsLoaded(Err(e)) => self.error(e.context("couldn't load shows")),
             Msg::EpisodesLoaded(show, result) => {
                 // ignore it if the user has already left that show
-                let view = self.episodes.as_mut().filter(|v| v.show.id == show)?;
+                let view = self.episodes.as_mut().filter(|v| v.folder.id == show)?;
                 match result {
                     Ok(episodes) => {
-                        view.list.select((!episodes.is_empty()).then_some(0));
-                        view.episodes = episodes;
-                        self.status = None;
-                        None
+                        view.items.set(episodes);
+                        self.loaded(Tab::Shows)
                     }
                     Err(e) => self.error(e.context("couldn't load episodes")),
+                }
+            }
+            Msg::MoviesLoaded(Ok(mut movies)) => {
+                movies.sort_by_cached_key(|m| m.title.to_lowercase());
+                self.movies.set(movies);
+                self.loaded(Tab::Movies)
+            }
+            Msg::MoviesLoaded(Err(e)) => self.error(e.context("couldn't load movies")),
+            Msg::VideoGroupsLoaded(Ok(mut groups)) => {
+                groups.sort_by_cached_key(|g| g.name.to_lowercase());
+                self.video_groups.set(groups);
+                self.loaded(Tab::Videos)
+            }
+            Msg::VideoGroupsLoaded(Err(e)) => self.error(e.context("couldn't load videos")),
+            Msg::VideosLoaded(group, result) => {
+                // ignore it if the user has already left that group
+                let view = self.videos.as_mut().filter(|v| v.folder.id == group)?;
+                match result {
+                    // the DVR sends the newest import first, which puts halves backwards
+                    Ok(mut videos) => {
+                        videos.sort_by_cached_key(|v| v.video_title.to_lowercase());
+                        view.items.set(videos);
+                        self.loaded(Tab::Videos)
+                    }
+                    Err(e) => self.error(e.context("couldn't load videos")),
                 }
             }
             Msg::GuideLoaded(start, result) => {
@@ -222,11 +308,13 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => self.quit = true,
             KeyCode::Tab | KeyCode::BackTab => {
-                self.status = None;
-                self.tab = match self.tab {
-                    Tab::Recordings => Tab::Live,
-                    Tab::Live => Tab::Recordings,
+                let step = if key.code == KeyCode::Tab {
+                    1
+                } else {
+                    Tab::ALL.len() - 1
                 };
+                self.tab = Tab::ALL[(self.tab.index() + step) % Tab::ALL.len()];
+                self.status = None;
                 return self.load_guide();
             }
             _ if self.tab == Tab::Live => return self.on_live_key(key),
@@ -236,7 +324,11 @@ impl App {
             KeyCode::End | KeyCode::Char('G') => self.list().select_last(),
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => return self.open(),
             KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => {
-                self.episodes = None;
+                match self.tab {
+                    Tab::Shows => self.episodes = None,
+                    Tab::Videos => self.videos = None,
+                    Tab::Live | Tab::Movies => {}
+                }
                 self.status = None;
             }
             _ => {}
@@ -305,31 +397,72 @@ impl App {
         })
     }
 
-    /// Opens the selected show, or plays the selected episode.
+    /// Opens the selected show or video group, or plays the selected file.
     fn open(&mut self) -> Option<Effect> {
-        if let Some(view) = &self.episodes {
-            let episode = view.episodes.get(view.list.selected()?)?;
-            return Some(Effect::Play {
-                file: episode.id.clone(),
-                recording: !episode.completed,
-            });
+        let play = |file: &FileId| Effect::Play {
+            file: file.clone(),
+            recording: false,
+        };
+        match self.tab {
+            Tab::Live => None,
+            Tab::Shows => match &self.episodes {
+                Some(view) => {
+                    let episode = view.items.selected()?;
+                    Some(Effect::Play {
+                        file: episode.id.clone(),
+                        recording: !episode.completed,
+                    })
+                }
+                None => {
+                    let show = self.shows.selected()?.clone();
+                    let effect = Effect::LoadEpisodes(show.id.clone());
+                    self.episodes = Some(Opened {
+                        folder: show,
+                        items: Listing::default(),
+                    });
+                    self.status = Some("Loading…".into());
+                    Some(effect)
+                }
+            },
+            Tab::Movies => Some(play(&self.movies.selected()?.id)),
+            Tab::Videos => match &self.videos {
+                Some(view) => Some(play(&view.items.selected()?.id)),
+                None => {
+                    let group = self.video_groups.selected()?.clone();
+                    let effect = Effect::LoadVideos(group.id.clone());
+                    self.videos = Some(Opened {
+                        folder: group,
+                        items: Listing::default(),
+                    });
+                    self.status = Some("Loading…".into());
+                    Some(effect)
+                }
+            },
         }
-        let show = self.shows.get(self.show_list.selected()?)?.clone();
-        let effect = Effect::LoadEpisodes(show.id.clone());
-        self.episodes = Some(EpisodesView {
-            show,
-            episodes: Vec::new(),
-            list: ListState::default(),
-        });
-        self.status = Some("Loading…".into());
-        Some(effect)
     }
 
+    /// The list the keys move through.
     fn list(&mut self) -> &mut ListState {
-        match &mut self.episodes {
-            Some(view) => &mut view.list,
-            None => &mut self.show_list,
+        match self.tab {
+            Tab::Live => &mut self.live.list,
+            Tab::Shows => match &mut self.episodes {
+                Some(view) => &mut view.items.list,
+                None => &mut self.shows.list,
+            },
+            Tab::Movies => &mut self.movies.list,
+            Tab::Videos => match &mut self.videos {
+                Some(view) => &mut view.items.list,
+                None => &mut self.video_groups.list,
+            },
         }
+    }
+
+    /// Clears "Loading…" if what loaded is for the tab on screen.
+    fn loaded(&mut self, tab: Tab) -> Option<Effect> {
+        if self.tab == tab {
+            self.status = None;
+        }
+        None
     }
 
     fn error(&mut self, e: Error) -> Option<Effect> {

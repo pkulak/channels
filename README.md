@@ -2,7 +2,7 @@
 
 A terminal client for [Channels DVR](https://getchannels.com) that plays live TV and recordings in [mpv](https://mpv.io).
 
-Browse the live guide or your recorded shows, including recordings still in progress. Playback resumes where you left off and syncs back to the DVR.
+Browse the live guide or your library of shows, movies and videos, including recordings still in progress. Playback resumes where you left off and syncs back to the DVR.
 
 ## Configuration
 
@@ -19,10 +19,10 @@ player = ["mpv", "--force-window=immediate"]
 
 | Key | Action |
 | --- | --- |
-| `Tab` | Switch between Live and Recordings |
+| `Tab` / `Shift-Tab` | Next / previous tab: Live, Shows, Movies, Videos |
 | `↑` `↓` / `j` `k` | Move |
 | `g` / `G` | First / last |
-| `Enter` | Watch channel (Live) or open show / play episode (Recordings) |
-| `←` `→` / `h` `l` | Step guide by 30 minutes (Live) or back / open (Recordings) |
-| `Esc` | Back to shows |
+| `Enter` | Watch channel (Live), open show or video group, or play |
+| `←` `→` / `h` `l` | Step guide by 30 minutes (Live), or back / open |
+| `Esc` | Back to shows or video groups |
 | `q` | Quit |
