@@ -1,7 +1,7 @@
 //! App state and how it changes. `update` never does I/O: it returns an `Effect`
 //! for `main` to run, and the outcome comes back later as another `Msg`.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::Error;
 use chrono::{DateTime, DurationRound, Local, TimeDelta, Utc};
@@ -30,6 +30,7 @@ pub enum Msg {
     VideosLoaded(VideoGroupId, Result<Vec<Video>, Error>),
     /// The guide from the given start.
     GuideLoaded(DateTime<Utc>, Result<Vec<GuideChannel>, Error>),
+    PlaybackEnded(FileId, Result<(), Error>),
     Error(Error),
     /// Its time is up.
     ClearNotice(u64),
@@ -104,6 +105,7 @@ pub struct App {
     /// Shown over the status for a few seconds.
     pub notice: Option<Notice>,
     next_notice: u64,
+    playing: HashSet<FileId>,
     pub quit: bool,
 }
 
@@ -193,6 +195,7 @@ impl App {
             status: Some("Loading…".into()),
             notice: None,
             next_notice: 0,
+            playing: HashSet::new(),
             quit: false,
         };
         let guide = app.load_guide();
@@ -291,6 +294,10 @@ impl App {
                     }
                     Err(e) => self.error(e.context("couldn't load the guide")),
                 }
+            }
+            Msg::PlaybackEnded(file, result) => {
+                self.playing.remove(&file);
+                result.err().and_then(|e| self.error(e))
             }
             Msg::Error(e) => self.error(e),
             Msg::ClearNotice(id) => {
@@ -399,19 +406,18 @@ impl App {
 
     /// Opens the selected show or video group, or plays the selected file.
     fn open(&mut self) -> Option<Effect> {
-        let play = |file: &FileId| Effect::Play {
-            file: file.clone(),
-            recording: false,
+        let mut play = |file: &FileId, recording| {
+            self.playing.insert(file.clone()).then(|| Effect::Play {
+                file: file.clone(),
+                recording,
+            })
         };
         match self.tab {
             Tab::Live => None,
             Tab::Shows => match &self.episodes {
                 Some(view) => {
                     let episode = view.items.selected()?;
-                    Some(Effect::Play {
-                        file: episode.id.clone(),
-                        recording: !episode.completed,
-                    })
+                    play(&episode.id, !episode.completed)
                 }
                 None => {
                     let show = self.shows.selected()?.clone();
@@ -424,9 +430,9 @@ impl App {
                     Some(effect)
                 }
             },
-            Tab::Movies => Some(play(&self.movies.selected()?.id)),
+            Tab::Movies => play(&self.movies.selected()?.id, false),
             Tab::Videos => match &self.videos {
-                Some(view) => Some(play(&view.items.selected()?.id)),
+                Some(view) => play(&view.items.selected()?.id, false),
                 None => {
                     let group = self.video_groups.selected()?.clone();
                     let effect = Effect::LoadVideos(group.id.clone());
@@ -479,5 +485,28 @@ impl App {
             id,
             after: NOTICE_TIME,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_can_be_opened_again_only_after_playback_ends() {
+        let (mut app, _) = App::new(DateTime::UNIX_EPOCH);
+        app.tab = Tab::Movies;
+        let movie: Movie = serde_json::from_value(serde_json::json!({
+            "id": "1", "title": "Movie", "watched": false
+        }))
+        .unwrap();
+        let id = movie.id.clone();
+        app.movies.set(vec![movie]);
+        for result in [Err(anyhow::anyhow!("failed to start")), Ok(())] {
+            assert!(matches!(app.open(), Some(Effect::Play { .. })));
+            assert!(app.open().is_none());
+            app.update(Msg::PlaybackEnded(id.clone(), result));
+        }
+        assert!(matches!(app.open(), Some(Effect::Play { .. })));
     }
 }

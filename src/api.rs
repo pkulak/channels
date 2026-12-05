@@ -17,7 +17,7 @@ pub struct ShowId(String);
 pub struct VideoGroupId(String);
 
 /// A file in the library, such as one episode, movie or video.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(transparent)]
 pub struct FileId(String);
 

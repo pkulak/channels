@@ -74,9 +74,7 @@ impl Player {
                 // keep the file's own timestamps, so positions agree across reloads
                 .arg("--rebase-start-time=no")
                 .arg(self.proxy.pinned_url(file, size).as_str())
-                .arg(self.proxy.follow_url(file, size).as_str())
-                // it streams through the proxy, which stops when we do
-                .kill_on_drop(true);
+                .arg(self.proxy.follow_url(file, size).as_str());
         } else {
             if resume > 0.0 {
                 command.arg(format!("--start={resume}"));
@@ -95,19 +93,16 @@ impl Player {
                 mpv.command(json!(["keybind", key, command])).await?;
             }
         }
+        if recording {
+            // Observation includes the current value even if playback has already started.
+            mpv.command(json!(["observe_property", 2, "demuxer-start-time"]))
+                .await?;
+        }
         mpv.command(json!(["observe_property", 1, "time-pos"]))
             .await?;
 
-        // Where the recording starts on mpv's clock, which is rebased to 0 unless it's
-        // recording. Unknown until the recording starts playing.
-        let mut start = (!recording).then_some(0.0);
-        // A recording resumes once it plays, when `start` is known.
-        let mut resume = (recording && resume > 0.0).then_some(resume);
-        // Seconds from the start of the recording, and what we last saved.
-        let mut position = None;
+        let mut state = PlaybackState::new(recording, resume);
         let mut saved = None;
-        // Where the last seek went, until it plays: `time-pos` lags until then.
-        let mut seeking = None;
         let mut save_timer = tokio::time::interval(SAVE_INTERVAL);
         loop {
             let event = tokio::select! {
@@ -117,7 +112,7 @@ impl Player {
                     None => break,
                 },
                 _ = save_timer.tick() => {
-                    if let Err(e) = self.save(file, position, &mut saved).await {
+                    if let Err(e) = self.save(file, state.position(), &mut saved).await {
                         let _ = mpv
                             .command(json!(["show-text", format!("Saving the position failed: {e:#}")]))
                             .await;
@@ -125,34 +120,11 @@ impl Player {
                     continue;
                 }
             };
-            let seconds = match event {
-                Event::ClientMessage { args } => seek_seconds(&args),
-                Event::PlaybackRestart => {
-                    seeking = None;
-                    if start.is_none() {
-                        start = mpv.get("demuxer-start-time").await.ok();
-                    }
-                    // seek from the start of the recording
-                    match (resume.take(), start) {
-                        (Some(resume), Some(start)) => {
-                            seeking = Some(start);
-                            Some(resume)
-                        }
-                        _ => None,
-                    }
-                }
-                // while seeking, `time-pos` is still the old position
-                Event::PropertyChange { name, data } if name == "time-pos" && seeking.is_none() => {
-                    if let (Some(time), Some(start)) = (data.as_f64(), start) {
-                        position = Some(time - start);
-                    }
-                    None
-                }
-                Event::PropertyChange { .. } | Event::Other => None,
+            let Some((seconds, from)) = state.on_event(event) else {
+                continue;
             };
-            let Some(seconds) = seconds else { continue };
-            match self.seek(&mut mpv, file, seconds, seeking).await {
-                Ok(target) => seeking = Some(target),
+            match self.seek(&mut mpv, file, seconds, from).await {
+                Ok(target) => state.seeking = Some(target),
                 Err(e) => {
                     let _ = mpv
                         .command(json!(["show-text", format!("Seek failed: {e:#}")]))
@@ -161,7 +133,7 @@ impl Player {
             }
         }
         let status = child.wait().await?;
-        self.save(file, position, &mut saved)
+        self.save(file, state.position(), &mut saved)
             .await
             .context("couldn't save the position")?;
         check(status)
@@ -244,6 +216,7 @@ impl Player {
     fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
         command
+            .kill_on_drop(true)
             .args(&self.args)
             // keep the player off the terminal the TUI is drawing on
             .stdin(Stdio::null())
@@ -256,6 +229,52 @@ impl Player {
         command
             .spawn()
             .with_context(|| format!("couldn't start {}", self.program))
+    }
+}
+
+struct PlaybackState {
+    // Keep the first file's origin across reloads and the switch to the follow stream.
+    start: Option<f64>,
+    time: Option<f64>,
+    resume: Option<f64>,
+    seeking: Option<f64>,
+}
+
+impl PlaybackState {
+    fn new(recording: bool, resume: f64) -> Self {
+        Self {
+            start: (!recording).then_some(0.0),
+            time: None,
+            resume: (recording && resume > 0.0).then_some(resume),
+            seeking: None,
+        }
+    }
+
+    /// Seconds to save. Don't overwrite the resume point before the resume seek plays.
+    fn position(&self) -> Option<f64> {
+        Some(self.time? - self.start?)
+    }
+
+    /// Returns a relative seek and its origin (None means mpv's current time).
+    fn on_event(&mut self, event: Event) -> Option<(f64, Option<f64>)> {
+        match event {
+            Event::ClientMessage { args } => return Some((seek_seconds(&args)?, self.seeking)),
+            Event::PlaybackRestart => self.seeking = None,
+            Event::PropertyChange { name, data } if name == "demuxer-start-time" => {
+                self.start.get_or_insert(data.as_f64()?);
+            }
+            Event::PropertyChange { name, data }
+                if name == "time-pos" && self.seeking.is_none() =>
+            {
+                self.time = Some(data.as_f64()?);
+            }
+            _ => return None,
+        }
+        let start = self.start?;
+        self.time?;
+        let resume = self.resume.take()?;
+        self.time = None;
+        Some((resume, Some(start)))
     }
 }
 
@@ -274,5 +293,45 @@ fn check(status: ExitStatus) -> Result<()> {
         // just as it opened
         Some(3) => Ok(()),
         _ => Err(anyhow!("the player exited with {status}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn property(name: &str, data: serde_json::Value) -> Event {
+        Event::PropertyChange {
+            name: name.into(),
+            data,
+        }
+    }
+
+    #[test]
+    fn growing_file_resumes_from_initial_properties_in_either_order() {
+        for start_first in [true, false] {
+            let mut state = PlaybackState::new(true, 60.0);
+            let start = property("demuxer-start-time", json!(1000.0));
+            let time = property("time-pos", json!(1002.0));
+            let (first, second) = if start_first {
+                (start, time)
+            } else {
+                (time, start)
+            };
+            assert_eq!(state.on_event(first), None);
+            assert_eq!(
+                state.on_event(property("demuxer-start-time", json!(null))),
+                None
+            );
+            assert_eq!(state.on_event(second), Some((60.0, Some(1000.0))));
+            assert_eq!(state.position(), None);
+            state.seeking = Some(1060.0);
+            state.on_event(property("time-pos", json!(1003.0)));
+            assert_eq!(state.position(), None);
+            state.on_event(Event::PlaybackRestart);
+            state.on_event(property("demuxer-start-time", json!(1050.0)));
+            state.on_event(property("time-pos", json!(1061.0)));
+            assert_eq!(state.position(), Some(61.0));
+        }
     }
 }

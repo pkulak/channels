@@ -78,5 +78,5 @@ What src/proxy.rs and src/player.rs do instead relies on behavior we tested:
 - Run mpv headless, for example with a config whose `player = ["mpv", "--no-config", "--vo=null", "--ao=null", "--log-file=…"]`. Run the TUI in tmux with `XDG_CONFIG_HOME` pointing at that config. tmux isn't installed, so use `nix shell nixpkgs#tmux`.
 - The client's mpv socket is at `/tmp/.tmpXXXXXX/mpv.sock`, in a hidden directory. You can open a second IPC connection to it to press keys (`keypress`) and read properties.
 - The nixpkgs mpv wrapper adds `--script=…` before your arguments, so match mpv processes on something like `input-ipc-server`, not on their first arguments.
-- Quitting the TUI or killing its tmux session also kills a recording's mpv (`kill_on_drop`).
+- Quitting the TUI or killing its tmux session also kills every mpv it launched (`kill_on_drop`).
 - **Phil watches this server.** Before testing a file, check `GET /dvr` activity. Don't write `playback_time` or watched state on real files without asking.

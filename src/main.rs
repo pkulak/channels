@@ -126,9 +126,8 @@ fn run_effect(effect: Effect, client: &Client, player: &Arc<Player>, tx: &Unboun
         Effect::Play { file, recording } => {
             let player = player.clone();
             tokio::spawn(async move {
-                if let Err(e) = player.play(&file, recording).await {
-                    let _ = tx.send(Msg::Error(e));
-                }
+                let result = player.play(&file, recording).await;
+                let _ = tx.send(Msg::PlaybackEnded(file, result));
             });
         }
     }
