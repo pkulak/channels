@@ -61,6 +61,10 @@ pub struct Episode {
     pub watched: bool,
     /// False while the recording is still in progress.
     pub completed: bool,
+    /// Commercial breaks as start and end pairs, in seconds from the start. Missing until
+    /// the DVR has scanned the recording for them.
+    #[serde(default)]
+    pub commercials: Vec<f64>,
 }
 
 /// Imported movies are all finished, so `completed` doesn't matter.

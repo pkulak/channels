@@ -26,6 +26,14 @@ pub enum Event {
     ClientMessage { args: Vec<String> },
     /// Playback started, or resumed after a seek or a file loading.
     PlaybackRestart,
+    /// A playlist entry began loading. Events before it may still be about the last one.
+    StartFile { playlist_entry_id: i64 },
+    /// A playlist entry stopped, e.g. with `reason` "eof", "stop" or "error".
+    EndFile {
+        reason: String,
+        playlist_entry_id: i64,
+        file_error: Option<String>,
+    },
     /// A property given to `observe_property` changed. `data` is null while it's unavailable.
     PropertyChange {
         name: String,

@@ -6,20 +6,20 @@ mod player;
 mod proxy;
 mod ui;
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use anyhow::Result;
 use chrono::Utc;
 use crossterm::event::{Event, EventStream, KeyEventKind};
 use futures::StreamExt;
 use ratatui::DefaultTerminal;
-use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::{
     api::Client,
-    app::{App, Effect, Msg},
+    app::{App, Effect, Msg, PLAYER_KEYS},
     config::Config,
-    player::Player,
+    player::{Command, Player, Update},
     proxy::Proxy,
 };
 
@@ -28,15 +28,29 @@ async fn main() -> Result<()> {
     let config = Config::load()?;
     let client = Client::new(config.server);
     let proxy = Proxy::start(client.clone()).await?;
-    let player = Arc::new(Player::new(&config.player, client.clone(), proxy)?);
+    let keys = PLAYER_KEYS
+        .iter()
+        .filter_map(|k| k.mpv)
+        .map(String::from)
+        .collect();
+    let player = Player::new(&config.player, keys, client.clone(), proxy)?;
+    let (commands, commands_rx) = mpsc::unbounded_channel();
+    let (updates, updates_rx) = mpsc::unbounded_channel();
+    // it stops, closing mpv, when `commands` drops
+    tokio::spawn(player.run(commands_rx, updates));
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, &client, &player).await;
+    let result = run(&mut terminal, &client, &commands, updates_rx).await;
     ratatui::restore();
     result
 }
 
-async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Arc<Player>) -> Result<()> {
+async fn run(
+    terminal: &mut DefaultTerminal,
+    client: &Client,
+    player: &UnboundedSender<Command>,
+    mut updates: UnboundedReceiver<Update>,
+) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut events = EventStream::new();
     let (mut app, effects) = App::new(Utc::now());
@@ -60,6 +74,11 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Arc<Playe
                 _ => continue,
             },
             Some(msg) = rx.recv() => msg,
+            Some(update) = updates.recv() => match update {
+                Update::Status(status) => Msg::PlayerStatus(status),
+                Update::Key(key) => Msg::PlayerKey(key),
+                Update::Ended(media, result) => Msg::PlaybackEnded(media, result),
+            },
             _ = clock.tick() => Msg::Tick(Utc::now()),
             else => return Ok(()),
         };
@@ -71,7 +90,12 @@ async fn run(terminal: &mut DefaultTerminal, client: &Client, player: &Arc<Playe
 }
 
 /// Starts the effect in the background; its result arrives later as a `Msg`.
-fn run_effect(effect: Effect, client: &Client, player: &Arc<Player>, tx: &UnboundedSender<Msg>) {
+fn run_effect(
+    effect: Effect,
+    client: &Client,
+    player: &UnboundedSender<Command>,
+    tx: &UnboundedSender<Msg>,
+) {
     let client = client.clone();
     let tx = tx.clone();
     // sends fail only once the app has quit, when nobody needs the result
@@ -115,20 +139,12 @@ fn run_effect(effect: Effect, client: &Client, player: &Arc<Player>, tx: &Unboun
                 let _ = tx.send(Msg::ClearNotice(id));
             });
         }
-        Effect::PlayLive(channel) => {
-            let player = player.clone();
-            tokio::spawn(async move {
-                if let Err(e) = player.play_live(&channel).await {
-                    let _ = tx.send(Msg::Error(e));
-                }
-            });
+        // the player runs until the app quits
+        Effect::Play(media) => {
+            let _ = player.send(Command::Play(media));
         }
-        Effect::Play { file, recording } => {
-            let player = player.clone();
-            tokio::spawn(async move {
-                let result = player.play(&file, recording).await;
-                let _ = tx.send(Msg::PlaybackEnded(file, result));
-            });
+        Effect::Control(control) => {
+            let _ = player.send(Command::Control(control));
         }
     }
 }

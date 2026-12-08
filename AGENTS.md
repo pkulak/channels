@@ -8,6 +8,7 @@ A Rust TUI (Ratatui) client for a self-hosted Channels DVR. It browses recording
 - The repo uses jj, colocated with Git. Flakes only see files jj has tracked, so run `jj st` before `nix build` after adding a file.
 - Use the latest crates and toolchain. Don't copy patterns from Phil's older projects because they're his.
 - `App::update` (src/app.rs) does no I/O, and doesn't read the clock: `main` sends `Msg::Tick`. It returns an `Effect`, which `main` runs as a task that sends a `Msg` back. Keep new features in that shape.
+- The player (src/player.rs) is one long-lived task, with one mpv at a time. `main` sends it `Command`s from `Effect::Play` and `Effect::Control`, and turns its `Update`s into `Msg`s. Keys pressed in mpv come back to `App` as `Msg::PlayerKey`, so the TUI and mpv share one table of keys, `PLAYER_KEYS`, which the Now Playing hints come from too.
 
 ## The DVR's API
 
@@ -71,7 +72,8 @@ What src/proxy.rs and src/player.rs do instead relies on behavior we tested:
 - **Reloads:** loading the recording again at a new size and position takes about 0.6 s.
 - **Seek keys:** `keybind` over IPC plus `script-message` gets mpv's seek keys to the client.
 - **Pending seeks:** while a seek is still under way, `time-pos` reports the old position until `playback-restart`. So consecutive seeks measure from the last seek's target.
-- **Exit code 3** means some playlist entries failed. That's normal when a recording finishes just as the follow stream opens.
+- **Exit code 3** means some playlist entries failed. That's normal when a recording finishes just as the follow stream opens. mpv also exits with 3 when `--idle=once` runs out of files after a failure, so the player catches failures from `end-file` events instead.
+- **Replacing:** mpv starts with `--idle=once` and gets every file through `loadfile`, whose reply gives a `playlist_entry_id`. Options passed to `loadfile` last only for that entry. Events up to the new entry's `start-file` still belong to the last file, so the player ignores them.
 
 ## Testing playback
 
