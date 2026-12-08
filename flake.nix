@@ -58,6 +58,9 @@
           packages = [
             rustToolchain
             pkgs.bacon
+            # for testing: scripts/dvr-proxy.py, and running the TUI headless
+            pkgs.python3
+            pkgs.tmux
           ];
         };
       }

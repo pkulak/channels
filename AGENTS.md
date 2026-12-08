@@ -75,8 +75,16 @@ What src/proxy.rs and src/player.rs do instead relies on behavior we tested:
 
 ## Testing playback
 
-- Run mpv headless, for example with a config whose `player = ["mpv", "--no-config", "--vo=null", "--ao=null", "--log-file=…"]`. Run the TUI in tmux with `XDG_CONFIG_HOME` pointing at that config. tmux isn't installed, so use `nix shell nixpkgs#tmux`.
+- Point the client at `scripts/dvr-proxy.py`, not at the DVR. It passes reads through, logs writes (`playback_time`, `watch`) without sending them, and refuses live streams so a test can't take a tuner. Its log shows what the client asked for. Start it with `nix develop -c python3 -I scripts/dvr-proxy.py --log <file>`.
+- Run mpv headless. Make a config directory with `channels/config.toml`:
+
+  ```toml
+  server = "http://127.0.0.1:8189"
+  player = ["mpv", "--no-config", "--vo=null", "--ao=null", "--log-file=…"]
+  ```
+
+  Run the TUI in tmux with `XDG_CONFIG_HOME` pointing at that directory, e.g. `nix develop -c tmux new-session -d -s ch -x 120 -y 35 'XDG_CONFIG_HOME=… ./target/debug/channels'`. Press keys with `tmux send-keys -t ch` and read the screen with `tmux capture-pane -p -t ch`.
 - The client's mpv socket is at `/tmp/.tmpXXXXXX/mpv.sock`, in a hidden directory. You can open a second IPC connection to it to press keys (`keypress`) and read properties.
 - The nixpkgs mpv wrapper adds `--script=…` before your arguments, so match mpv processes on something like `input-ipc-server`, not on their first arguments.
 - Quitting the TUI or killing its tmux session also kills every mpv it launched (`kill_on_drop`).
-- **Phil watches this server.** Before testing a file, check `GET /dvr` activity. Don't write `playback_time` or watched state on real files without asking.
+- **Phil watches this server.** Before testing a file, check `GET /dvr` activity. Don't write `playback_time` or watched state on real files without asking: test through the proxy, and connect to the DVR directly only when a test needs real writes or live TV.
